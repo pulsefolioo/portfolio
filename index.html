@@ -2966,6 +2966,19 @@
         }
 
         /* ---------- tablet & desktop fine-tuning ---------- */
+        /* phones: the portfolio value was sized for desktop (32px minimum) and dominated the screen */
+        @media (max-width: 600px) {
+            .p-value {
+                font-size: clamp(22px, 6.6vw, 30px);
+                gap: 2px 6px;
+                max-width: 100%;
+            }
+            .p-value .cents { font-size: clamp(14px, 4vw, 17px); }
+            .p-change { font-size: 13px; }
+            .p-change-label { font-size: 11px; }
+            .p-value-row { gap: 2px 10px; }
+        }
+
         @media (min-width: 768px) {
             :root {
                 --max-width: min(680px, 92vw);
@@ -7686,7 +7699,10 @@
                 (lastAddressCount > 1 ? t('multiplierValueLabelMulti', { v: multiplierValue, n: lastAddressCount }) :
                     t('multiplierValueLabel', { v: multiplierValue })) :
                 (lastAddressCount > 1 ? t('portfolioValueLabelMulti', { n: lastAddressCount }) : t('portfolioValueLabel'));
-            document.getElementById('totalValue').textContent = fmtUSD(data.totalUsd);
+            // PLN/BTC totals depend on a live exchange rate; if none could be loaded yet, flag it
+            // instead of silently showing a total based on the built-in default rate.
+            const ratesUnsure = currentCurrency !== 'usd' && !exchangeRatesVerified;
+            document.getElementById('totalValue').textContent = fmtUSD(data.totalUsd) + (ratesUnsure ? ' ⚠' : '');
 
             const changeEl = document.getElementById('totalChange');
             const changeLabelEl = document.getElementById('totalChangeLabel');
@@ -10024,45 +10040,63 @@
             }
         }
         
+        // Exchange rates (USD → PLN / BTC). The built-in defaults are only a last resort: they are
+        // years-old guesses, so using them makes PLN/BTC totals visibly wrong (e.g. a BTC total far too
+        // large). Order of preference: fresh fetch → last saved rates (even if older) → defaults.
+        let exchangeRatesRetries = 0;
+        let exchangeRatesVerified = false; // false while only the built-in default rates are available
+        function sanitizeRates(r) {
+            return r && Number.isFinite(r.btc) && r.btc > 0 && Number.isFinite(r.pln) && r.pln > 0
+                ? { usd: 1, pln: r.pln, btc: r.btc } : null;
+        }
+        function applySavedExchangeRates() {
+            const saved = sanitizeRates(lsGetJSON(EXCHANGE_RATES_STORAGE_KEY, null));
+            if (saved) { exchangeRates = saved; exchangeRatesVerified = true; return true; }
+            return false;
+        }
+
         async function fetchExchangeRates() {
             try {
                 const response = await cgFetch(
                     'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd,pln'
                 );
-                
-                if (!response.ok) throw new Error('API error');
-                
+
+                if (!response.ok) throw new Error('API error ' + response.status);
+
                 const data = await response.json();
                 const btcUsd = data.bitcoin.usd;
                 const btcPln = data.bitcoin.pln;
-                
-                exchangeRates.btc = 1 / btcUsd;
-                exchangeRates.pln = btcPln / btcUsd;
-                
+                const fresh = sanitizeRates({ btc: 1 / btcUsd, pln: btcPln / btcUsd });
+                if (!fresh) throw new Error('Bad exchange-rate payload');
+
+                exchangeRates = fresh;
+                exchangeRatesVerified = true;
+                exchangeRatesRetries = 0;
                 lsSetJSON(EXCHANGE_RATES_STORAGE_KEY, exchangeRates);
                 lsSetRaw(EXCHANGE_RATES_TIMESTAMP_KEY, Date.now().toString());
-                
+
                 if (portfolioData && portfolioData.totalUsd) {
                     refreshView();
                 }
-                
+
             } catch (error) {
                 console.error('Error fetching exchange rates:', error);
-                loadExchangeRates();
+                // Fall back to the last saved rates (any age) instead of re-fetching in a loop,
+                // and retry a few times with growing delays.
+                const usedSaved = applySavedExchangeRates();
+                if (usedSaved && portfolioData && portfolioData.totalUsd) refreshView();
+                if (exchangeRatesRetries < 5) {
+                    const delay = 15000 * Math.pow(2, exchangeRatesRetries++);
+                    setTimeout(fetchExchangeRates, delay);
+                }
             }
         }
 
         function loadExchangeRates() {
-            const saved = lsGetRaw(EXCHANGE_RATES_STORAGE_KEY);
             const timestamp = lsGetRaw(EXCHANGE_RATES_TIMESTAMP_KEY);
-
-            if (saved && timestamp && isFresh({ timestamp: parseInt(timestamp) }, CACHE_TTL_MS.exchangeRates)) {
-                const parsed = lsGetJSON(EXCHANGE_RATES_STORAGE_KEY, null);
-                if (parsed) exchangeRates = parsed;
-                else fetchExchangeRates();
-            } else {
-                fetchExchangeRates();
-            }
+            const hasSaved = applySavedExchangeRates(); // show the last known rates immediately
+            if (hasSaved && timestamp && isFresh({ timestamp: parseInt(timestamp) }, CACHE_TTL_MS.exchangeRates)) return;
+            fetchExchangeRates();
         }
 
         // =================================================================
