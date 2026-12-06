@@ -2755,7 +2755,7 @@
             padding: 18px 20px 20px;
             color: var(--text-primary);
         }
-        .pf-modal.wide { width: min(560px, 100%); }
+        .pf-modal.wide { width: min(660px, 100%); }
         .pf-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
         .pf-title { font-family: 'Space Grotesk', sans-serif; font-size: 17px; font-weight: 700; }
         .pf-x {
@@ -2850,7 +2850,16 @@
         .pf-row-type.sell, .pf-row-type.withdrawal { color: var(--red); }
         .pf-row-main { flex: 1; min-width: 0; }
         .pf-row-main em { color: var(--text-muted); }
-        .pf-row-date { color: var(--text-secondary); white-space: nowrap; font-size: 12px; }
+        .pf-row-date { color: var(--text-secondary); white-space: nowrap; font-size: 12px; min-width: 82px; }
+        .pf-row-pnl { min-width: 104px; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+        .pf-row-pnl small { display: block; font-size: 11px; font-weight: 500; opacity: 0.85; }
+        .pf-row-pnl.pos { color: var(--green); }
+        .pf-row-pnl.neg { color: var(--red); }
+        .pf-row-pnl.muted { color: var(--text-muted); font-weight: 400; }
+        .pf-row-head { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; background: var(--surface-2); position: sticky; top: 0; z-index: 1; }
+        .pf-row-head:hover { background: var(--surface-2); }
+        .pf-row-head span { color: var(--text-muted); font-weight: 600; }
+        .pf-row-spacer { width: 62px; flex-shrink: 0; }
         .pf-planned { font-size: 10.5px; padding: 1px 6px; border-radius: 6px; background: rgba(255, 193, 7, 0.16); color: #ffc107; margin-left: 4px; }
         .pf-icon-btn {
             width: 26px; height: 26px; border-radius: 7px; border: none; background: transparent;
@@ -2867,6 +2876,7 @@
         @media (max-width: 480px) {
             .pf-grid { grid-template-columns: 1fr; }
             .pf-row { flex-wrap: wrap; }
+            .pf-row-head { display: none; }
             .pf-row-type { min-width: 0; }
             .pf-summary { grid-template-columns: 1fr 1fr 1fr; }
             .pf-tab { font-size: 11.5px; padding: 8px 3px; }
@@ -3869,6 +3879,17 @@
             });
             return `${sign}${currencySymbols[currentCurrency]}${formatted}`;
         };
+        // Value of a token row. When values are shown in BTC, BTC itself is not converted through the
+        // USD price × BTC rate (two different quotes that never match exactly): its value is simply
+        // its quantity. Everything else keeps the normal conversion.
+        function fmtTokenValue(tok) {
+            const raw = tok && Number(tok.rawAmount);
+            if (currentCurrency === 'btc' && tok && (tok.symbol || '').toUpperCase() === 'BTC'
+                && !tok.isWatched && !athMode && Number.isFinite(raw)) {
+                return `${currencySymbols.btc}${raw.toLocaleString('en-US', { minimumFractionDigits: 8, maximumFractionDigits: 8 })}`;
+            }
+            return fmtUSD(tok ? tok.usd : 0);
+        }
         const sleep = ms => new Promise(r => setTimeout(r, ms));
 
         function escapeHtml(value) {
@@ -4312,6 +4333,11 @@
         // A transaction without a recorded acquisition price makes the corresponding cost
         // basis portion unknown, so P/L is shown only when the full current position has a
         // known basis. This keeps the result conservative instead of inventing a purchase price.
+        // True when the token is BTC and values are currently displayed in BTC.
+        function isBtcInBtcMode(symbol, coingeckoId) {
+            return currentCurrency === 'btc' && ((symbol || '').toUpperCase() === 'BTC' || coingeckoId === 'bitcoin');
+        }
+
         function calculateManualTokenPL(coingeckoId) {
             const txs = manualTransactions
                 .filter(tx => tx.coingeckoId === coingeckoId && !isPlannedTx(tx))
@@ -4362,13 +4388,16 @@
             const pnlUsd = basisKnown && currentValue != null ? currentValue - costBasis : null;
             const pnlPct = basisKnown && costBasis > 0 && currentValue != null ? (pnlUsd / costBasis) * 100 : null;
 
+            // BTC measured in BTC has no gain or loss: 1 BTC is always worth 1 BTC, whatever its USD price did.
+            const btcInBtc = isBtcInBtcMode(mt ? mt.symbol : (txs[0] && txs[0].symbol), coingeckoId);
+
             return {
                 currentAmount,
                 avgBuyPrice: Number.isFinite(avgBuyPrice) ? avgBuyPrice : null,
                 costBasis: costValue,
                 currentValue,
-                pnlUsd: Number.isFinite(pnlUsd) ? pnlUsd : null,
-                pnlPct: Number.isFinite(pnlPct) ? pnlPct : null,
+                pnlUsd: btcInBtc && basisKnown ? 0 : (Number.isFinite(pnlUsd) ? pnlUsd : null),
+                pnlPct: btcInBtc && basisKnown ? 0 : (Number.isFinite(pnlPct) ? pnlPct : null),
                 basisKnown,
                 unknownQty,
             };
@@ -4852,7 +4881,7 @@
                 const iconHtml = mt.icon ? iconImg(mt.icon) : '';
                 const txCount = manualTransactions.filter(tx => tx.coingeckoId === mt.coingeckoId).length;
                 const pl = calculateManualTokenPL(mt.coingeckoId);
-                const plBadge = pl.pnlUsd != null ? `<span class=\"mt-pl-badge ${plClass(pl.pnlUsd)}\">P/L ${formatPL(pl.pnlUsd)}${pl.pnlPct != null ? ` (${pl.pnlPct >= 0 ? '+' : ''}${pl.pnlPct.toFixed(1)}%)` : ''}</span>` : '';
+                const plBadge = pl.pnlUsd != null ? `<span class=\"mt-pl-badge ${plClass(pl.pnlUsd)}\">P/L ${formatPL(pl.pnlUsd)}${pl.pnlPct != null ? ` (${pl.pnlPct > 0 ? '+' : ''}${pl.pnlPct.toFixed(1)}%)` : ''}</span>` : '';
                 return `
               <div class="token-chip mt-chip-editable${mt.coingeckoId === openManualHistoryId ? ' active' : ''}" data-id="${escapeHtml(mt.coingeckoId)}" title="Click to view ${escapeHtml(mt.name)} (${escapeHtml(mt.symbol)}) transaction history · ${fmtUSD(mt.amount * (mt.price || 0))}">
                 <span class="mt-chip-icon" style="background: ${mt.icon ? 'var(--surface-2)' : `linear-gradient(135deg, ${style.color1}, ${style.color2})`}; display: flex; align-items: center; justify-content: center;">${mt.icon ? '' : escapeHtml(style.letter)}${iconHtml}</span>
@@ -4941,7 +4970,7 @@
                     const avg = pl.avgBuyPrice != null ? formatPrice(pl.avgBuyPrice) : '—';
                     const pnl = pl.pnlUsd != null ? formatPL(pl.pnlUsd) : (pl.basisKnown ? '—' : 'insufficient buy price data');
                     const cls = plClass(pl.pnlUsd);
-                    const pct = pl.pnlPct != null ? `${pl.pnlPct >= 0 ? '+' : ''}${pl.pnlPct.toFixed(2)}%` : '—';
+                    const pct = pl.pnlPct != null ? `${pl.pnlPct > 0 ? '+' : ''}${pl.pnlPct.toFixed(2)}%` : '—';
                     return `<div class="mt-pl-summary">
                         <div class="mt-pl-item"><span class="mt-pl-label">Avg. buy price</span><span class="mt-pl-value">${escapeHtml(avg)}</span></div>
                         <div class="mt-pl-item"><span class="mt-pl-label">P/L</span><span class="mt-pl-value ${cls}">${escapeHtml(pnl)}</span></div>
@@ -7030,6 +7059,43 @@
         }
 
         // ----- Transaction list popup -----
+        // Gain/loss of one ledger entry ("PNL"):
+        //  • buys / deposits / airdrops (with a recorded price): change since purchase = amount × (current − purchase price)
+        //  • sells (with a recorded price): realised result vs. the weighted-average cost of the priced
+        //    acquisitions of that token up to the sale date
+        //  • withdrawals, USDC, planned (future-dated) entries and entries without a price: no PNL.
+        function pfTxPnl(x) {
+            if (!x || x.coingeckoId === USDC_ID || isPlannedTx(x)) return null;
+            const price = Number(x.priceUsd), amount = Number(x.amount);
+            if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(amount) || amount <= 0) return null;
+            // BTC in BTC: always flat (see isBtcInBtcMode).
+            if (isBtcInBtcMode(x.symbol, x.coingeckoId) && x.type !== 'withdrawal') {
+                return { usd: 0, pct: 0, realized: x.type === 'sell' };
+            }
+            if (x.type === 'sell') {
+                let qty = 0, cost = 0;
+                for (const a of manualTransactions) {
+                    if (a.coingeckoId !== x.coingeckoId || a === x) continue;
+                    if (!(a.type === 'buy' || a.type === 'deposit' || a.type === 'airdrop')) continue;
+                    if ((a.date || '') > (x.date || '')) continue;
+                    const ap = Number(a.priceUsd), aq = Number(a.amount);
+                    if (Number.isFinite(ap) && ap > 0 && Number.isFinite(aq) && aq > 0) { qty += aq; cost += aq * ap; }
+                }
+                if (!(qty > 0)) return null;
+                const avg = cost / qty;
+                return { usd: amount * (price - avg), pct: (price / avg - 1) * 100, realized: true };
+            }
+            if (x.type === 'buy' || x.type === 'deposit' || x.type === 'airdrop') {
+                const stored = manualTokenPrices[x.coingeckoId];
+                const mt = manualTokens.find(m => m.coingeckoId === x.coingeckoId);
+                const cur = Number.isFinite(Number(stored && stored.price)) ? Number(stored.price)
+                    : (mt && Number.isFinite(Number(mt.price)) ? Number(mt.price) : null);
+                if (cur == null) return null;
+                return { usd: amount * (cur - price), pct: (cur / price - 1) * 100, realized: false };
+            }
+            return null;
+        }
+
         function openTxListModal({ coingeckoId, symbol, addr, all } = {}) {
             closeRowMenu();
             const mt = all ? null : ((coingeckoId && manualTokens.find(m => m.coingeckoId === coingeckoId)) || (!coingeckoId ? findManualTokenForRow(addr, symbol) : null));
@@ -7052,9 +7118,14 @@
                     ? (plainSwap ? `${t('txTypeSwap')} ⇄ ${escapeHtml(x.swapWith || '')}` : `${pfTypeLabel(x.type)} ⇄ ${escapeHtml(x.swapWith || '')}`)
                     : pfTypeLabel(x.type);
                 const planned = isPlannedTx(x) ? ` <span class="pf-planned">${t('txPlannedBadge')}</span>` : '';
+                const pnl = pfTxPnl(x);
+                const pnlHtml = pnl
+                    ? `<span class="pf-row-pnl ${pnl.usd > 0 ? 'pos' : (pnl.usd < 0 ? 'neg' : '')}" title="${escapeHtml(t(pnl.realized ? 'pfPnlRealizedTip' : 'pfPnlUnrealizedTip'))}">${escapeHtml(pnl.usd === 0 ? fmtUSD(0) : fmtSignedUSD(pnl.usd))}<small>${pnl.pct > 0 ? '+' : ''}${pnl.pct.toFixed(1)}%</small></span>`
+                    : '<span class="pf-row-pnl muted">—</span>';
                 return `<div class="pf-row" data-txid="${escapeHtml(x.id)}">
                     <span class="pf-row-type ${x.type}">${label}</span>
                     <span class="pf-row-main">${sign}${formatTokenAmount(x.amount)} ${escapeHtml(x.symbol)}${priceStr}${planned}${x.note ? `<em> — ${escapeHtml(x.note)}</em>` : ''}</span>
+                    ${pnlHtml}
                     <span class="pf-row-date">${fmtTxDate(x.date)}</span>
 <button class="pf-icon-btn pf-row-edit" type="button" title="${t('pfEditTitle')}" aria-label="${t('pfEditTitle')}">✎</button>
                     <button class="pf-icon-btn pf-row-del" type="button" title="${t('pfDelete')}" aria-label="${t('pfDelete')}">×</button>
@@ -7066,7 +7137,7 @@
                 const pl = calculateManualTokenPL(mt.coingeckoId);
                 const avg = pl.avgBuyPrice != null ? formatPrice(pl.avgBuyPrice) : '—';
                 const pnl = pl.pnlUsd != null ? formatPL(pl.pnlUsd) : '—';
-                const pct = pl.pnlPct != null ? `${pl.pnlPct >= 0 ? '+' : ''}${pl.pnlPct.toFixed(2)}%` : '—';
+                const pct = pl.pnlPct != null ? `${pl.pnlPct > 0 ? '+' : ''}${pl.pnlPct.toFixed(2)}%` : '—';
                 const cls = plClass(pl.pnlUsd);
                 summary = `<div class="pf-summary">
                     <div><span>${t('pfNetAmount')}</span><b>${formatTokenAmount(mt.amount)} ${escapeHtml(mt.symbol)}</b></div>
@@ -7089,7 +7160,16 @@
                     </div>
                 </div>
                 ${summary}
-                <div class="pf-list">${rows}</div>
+                <div class="pf-list">
+                    ${txs.length ? `<div class="pf-row pf-row-head">
+                        <span class="pf-row-type">${t('pfColType')}</span>
+                        <span class="pf-row-main">${t('pfColTx')}</span>
+                        <span class="pf-row-pnl" title="${escapeHtml(t('pfPnlUnrealizedTip'))}">PNL</span>
+                        <span class="pf-row-date">${t('pfDate')}</span>
+                        <span class="pf-row-spacer"></span>
+                    </div>` : ''}
+                    ${rows}
+                </div>
                 <div class="pf-actions">
                     <button class="pf-btn" type="button" data-pf-close>${t('pfClose')}</button>
                     <button class="pf-btn primary" type="button" id="pfListAdd">+ ${t('addTransaction')}</button>
@@ -7279,7 +7359,7 @@
                     } else if (col === 'value') {
                         return `<td>
                             <div class="value-row">
-                                <span class="value-amount">${fmtUSD(t.usd)}</span>
+                                <span class="value-amount">${fmtTokenValue(t)}</span>
                                 ${changeHtml}
                             </div>
                         </td>`;
@@ -9318,6 +9398,10 @@
                 pfSoldQty: "Quantity sold",
                 pfReceivedCoin: "Coin received",
                 pfReceivedQty: "Quantity received",
+                pfColType: "Type",
+                pfColTx: "Transaction",
+                pfPnlUnrealizedTip: "Gain/loss since purchase, at the current price",
+                pfPnlRealizedTip: "Realised result of the sale vs. average purchase price",
                 noTokensFound: 'No tokens with a recognized USD value for this address.',
                 noFarmPositions: 'No active positions in farms or staking.',
                 athModeText: 'Value at ATH 🚀',
@@ -9480,6 +9564,10 @@
                 pfSoldQty: "Sprzedana ilość",
                 pfReceivedCoin: "Otrzymana moneta",
                 pfReceivedQty: "Otrzymana ilość",
+                pfColType: "Rodzaj",
+                pfColTx: "Transakcja",
+                pfPnlUnrealizedTip: "Przyrost/strata od momentu zakupu, wg aktualnej ceny",
+                pfPnlRealizedTip: "Wynik sprzedaży względem średniej ceny zakupu",
                 noTokensFound: 'Brak tokenów o rozpoznanej wartości USD dla tego adresu.',
                 noFarmPositions: 'Brak aktywnych pozycji farm lub staking.',
                 athModeText: 'Wartość przy ATH 🚀',
